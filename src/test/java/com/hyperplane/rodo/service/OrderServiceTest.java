@@ -364,4 +364,64 @@ class OrderServiceTest {
                 .expectNext(5L)
                 .verifyComplete();
     }
+
+    @Test
+    @DisplayName("Should allow creating an order with a custom past createdAt date and updating createdAt when editing the order")
+    void shouldAllowCreatingAndUpdatingOrderWithCustomCreatedAtDate() {
+        final AddressDTO addressDTO = new AddressDTO("Rua A", "100", "Centro", "Belo Horizonte", "MG", "30110-000", -19.9, -43.9);
+        final Instant yesterday = Instant.parse("2026-11-29T15:00:00Z");
+        final Instant fiveDaysAgo = Instant.parse("2026-11-25T15:00:00Z");
+
+        final OrderRequestDTO createRequest = new OrderRequestDTO(
+                "client-1", "moto-1", "Mariana", addressDTO, addressDTO, 10.0, new BigDecimal("40.00"), yesterday
+        );
+        final SystemSettingsResponseDTO settings = new SystemSettingsResponseDTO(
+                "GLOBAL_CONFIG", new BigDecimal("2.50"), new BigDecimal("10.00"), 70.0, "admin", Instant.now(), false, null, "20:00"
+        );
+        final Order mappedOrder = Order.builder()
+                .clientId("client-1")
+                .motoboyId("moto-1")
+                .requesterName("Mariana")
+                .originAddress(Address.builder().street("Rua A").number("100").city("Belo Horizonte").state("MG").build())
+                .destinationAddress(Address.builder().street("Rua A").number("100").city("Belo Horizonte").state("MG").build())
+                .routeDistanceKm(10.0)
+                .amount(new BigDecimal("40.00"))
+                .status(OrderStatus.PENDENTE)
+                .build();
+
+        when(settingsService.getSettings()).thenReturn(Mono.just(settings));
+        when(sequenceGeneratorService.generateNextOrderNumber()).thenReturn(Mono.just(1050L));
+        when(orderMapper.toEntity(createRequest)).thenReturn(mappedOrder);
+        when(orderRepository.save(any(Order.class))).thenAnswer(inv -> {
+            final Order saved = inv.getArgument(0);
+            return Mono.just(saved.toBuilder().id("order-50").build());
+        });
+        when(clientRepository.findById("client-1")).thenReturn(Mono.empty());
+        when(motoboyRepository.findById("moto-1")).thenReturn(Mono.empty());
+        when(userRepository.findById("user-1")).thenReturn(Mono.empty());
+        when(orderMapper.toAddressDTO(any())).thenReturn(addressDTO);
+
+        // 1. Verify create uses custom past date
+        StepVerifier.create(orderService.create(createRequest, "user-1"))
+                .expectNextMatches(dto -> yesterday.equals(dto.createdAt()))
+                .verifyComplete();
+
+        // 2. Verify update changes createdAt to fiveDaysAgo
+        final Order existingOrder = mappedOrder.toBuilder()
+                .id("order-50")
+                .orderNumber(1050L)
+                .createdByUserId("user-1")
+                .createdAt(yesterday)
+                .build();
+        final OrderRequestDTO updateRequest = new OrderRequestDTO(
+                "client-1", "moto-1", "Mariana", addressDTO, addressDTO, 10.0, new BigDecimal("40.00"), fiveDaysAgo
+        );
+
+        when(orderRepository.findById("order-50")).thenReturn(Mono.just(existingOrder));
+        when(orderMapper.toAddress(addressDTO)).thenReturn(Address.builder().street("Rua A").number("100").build());
+
+        StepVerifier.create(orderService.update("order-50", updateRequest))
+                .expectNextMatches(dto -> fiveDaysAgo.equals(dto.createdAt()))
+                .verifyComplete();
+    }
 }

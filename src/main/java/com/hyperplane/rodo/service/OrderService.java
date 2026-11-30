@@ -230,7 +230,7 @@ public class OrderService {
                         .createdByUserId(currentUserId)
                         .motoboyCommissionAmount(calculateCommission(requestDTO.amount(), tuple.getT1().defaultMotoboyCommissionPercentage()))
                         .status(OrderStatus.PENDENTE)
-                        .createdAt(Instant.now())
+                        .createdAt(requestDTO.createdAt() != null ? requestDTO.createdAt() : Instant.now())
                         .updatedAt(Instant.now())
                         .build()
         )).flatMap(this::enrichOrderResponse);
@@ -254,6 +254,7 @@ public class OrderService {
                                                 requestDTO.amount(),
                                                 settings.defaultMotoboyCommissionPercentage()
                                         ))
+                                        .createdAt(requestDTO.createdAt() != null ? requestDTO.createdAt() : existing.getCreatedAt())
                                         .updatedAt(Instant.now())
                                         .build()
                         )))
