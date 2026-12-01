@@ -90,10 +90,28 @@ public class ReportService {
         return reportRepository.findById(reportId)
                 .switchIfEmpty(Mono.error(new ResourceNotFoundException("Relatório não encontrado: " + reportId)))
                 .flatMap(report -> report.getType() == ReportType.CLIENTE
-                        ? Mono.error(new BusinessRuleException(
-                                "Apenas relatórios de Motoboy e o Relatório RDO da Empresa podem ser excluídos."
-                        ))
+                        ? deleteClientReportWithPaymentOrderRollback(report)
                         : reportRepository.delete(report));
+    }
+
+    private Mono<Void> deleteClientReportWithPaymentOrderRollback(Report report) {
+        return paymentOrderRepository.findByReportId(report.getId())
+                .flatMap(po -> po.getStatus() == PaymentOrderStatus.PAGO
+                        ? Mono.<Boolean>error(new BusinessRuleException(
+                                "Não é possível excluir um relatório de cliente cuja Ordem de Pagamento já foi PAGA."
+                        ))
+                        : orderRepository.findByPaymentOrderId(po.getId())
+                                .map(order -> order.toBuilder()
+                                        .status(OrderStatus.ENTREGUE)
+                                        .paymentOrderId(null)
+                                        .updatedAt(Instant.now())
+                                        .build())
+                                .flatMap(orderRepository::save)
+                                .then(paymentOrderRepository.delete(po))
+                                .then(reportRepository.delete(report))
+                                .thenReturn(Boolean.TRUE))
+                .switchIfEmpty(Mono.defer(() -> reportRepository.delete(report).thenReturn(Boolean.TRUE)))
+                .then();
     }
 
     @Transactional

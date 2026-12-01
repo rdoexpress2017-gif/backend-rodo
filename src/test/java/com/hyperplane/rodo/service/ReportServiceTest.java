@@ -608,8 +608,8 @@ class ReportServiceTest {
     }
 
     @Test
-    @DisplayName("Should allow deleting MOTOBOY and EMPRESA reports and reject deleting CLIENTE reports")
-    void shouldAllowDeletingMotoboyAndEmpresaReportsAndRejectClientReports() {
+    @DisplayName("Should delete MOTOBOY, EMPRESA, consultative CLIENTE, and unpaid CLIENTE reports (reverting orders to ENTREGUE and deleting OP), while rejecting CLIENTE reports with PAGO OP")
+    void shouldAllowDeletingReportsAndRevertUnpaidClientPaymentOrderWhileRejectingPaidClientReport() {
         final Report motoReport = Report.builder()
                 .id("rep-moto-del")
                 .type(ReportType.MOTOBOY)
@@ -618,23 +618,70 @@ class ReportServiceTest {
                 .id("rep-emp-del")
                 .type(ReportType.EMPRESA)
                 .build();
-        final Report clientReport = Report.builder()
-                .id("rep-cli-del")
+        final Report clientConsultativeReport = Report.builder()
+                .id("rep-cli-consult")
                 .type(ReportType.CLIENTE)
+                .build();
+        final Report clientUnpaidReport = Report.builder()
+                .id("rep-cli-unpaid")
+                .type(ReportType.CLIENTE)
+                .orderIds(List.of("ord-rev-1"))
+                .build();
+        final Report clientPaidReport = Report.builder()
+                .id("rep-cli-paid")
+                .type(ReportType.CLIENTE)
+                .build();
+
+        final PaymentOrder unpaidPo = PaymentOrder.builder()
+                .id("po-unpaid")
+                .reportId("rep-cli-unpaid")
+                .orderIds(List.of("ord-rev-1"))
+                .status(PaymentOrderStatus.AGUARDANDO_PAGAMENTO)
+                .build();
+        final PaymentOrder paidPo = PaymentOrder.builder()
+                .id("po-paid")
+                .reportId("rep-cli-paid")
+                .status(PaymentOrderStatus.PAGO)
+                .build();
+        final Order linkedOrder = Order.builder()
+                .id("ord-rev-1")
+                .status(OrderStatus.AGUARDANDO_PAGAMENTO)
+                .paymentOrderId("po-unpaid")
                 .build();
 
         when(reportRepository.findById("rep-moto-del")).thenReturn(Mono.just(motoReport));
         when(reportRepository.findById("rep-emp-del")).thenReturn(Mono.just(empReport));
-        when(reportRepository.findById("rep-cli-del")).thenReturn(Mono.just(clientReport));
+        when(reportRepository.findById("rep-cli-consult")).thenReturn(Mono.just(clientConsultativeReport));
+        when(reportRepository.findById("rep-cli-unpaid")).thenReturn(Mono.just(clientUnpaidReport));
+        when(reportRepository.findById("rep-cli-paid")).thenReturn(Mono.just(clientPaidReport));
+
+        when(paymentOrderRepository.findByReportId("rep-cli-consult")).thenReturn(Mono.empty());
+        when(paymentOrderRepository.findByReportId("rep-cli-unpaid")).thenReturn(Mono.just(unpaidPo));
+        when(paymentOrderRepository.findByReportId("rep-cli-paid")).thenReturn(Mono.just(paidPo));
+        when(orderRepository.findByPaymentOrderId("po-unpaid")).thenReturn(Flux.just(linkedOrder));
+        when(orderRepository.save(any(Order.class))).thenAnswer(inv -> Mono.just(inv.getArgument(0)));
+        when(paymentOrderRepository.delete(unpaidPo)).thenReturn(Mono.empty());
         when(reportRepository.delete(any(Report.class))).thenReturn(Mono.empty());
 
-        StepVerifier.create(reportService.deleteReport("rep-moto-del"))
-                .verifyComplete();
+        // 1. MOTOBOY & EMPRESA reports
+        StepVerifier.create(reportService.deleteReport("rep-moto-del")).verifyComplete();
+        StepVerifier.create(reportService.deleteReport("rep-emp-del")).verifyComplete();
 
-        StepVerifier.create(reportService.deleteReport("rep-emp-del"))
-                .verifyComplete();
+        // 2. Consultative CLIENTE report (no OP)
+        StepVerifier.create(reportService.deleteReport("rep-cli-consult")).verifyComplete();
 
-        StepVerifier.create(reportService.deleteReport("rep-cli-del"))
+        // 3. Unpaid CLIENTE report -> reverts linked orders to ENTREGUE with null paymentOrderId, deletes OP, deletes report
+        StepVerifier.create(reportService.deleteReport("rep-cli-unpaid")).verifyComplete();
+        verify(orderRepository).save(org.mockito.ArgumentMatchers.argThat(saved ->
+                "ord-rev-1".equals(saved.getId())
+                        && saved.getStatus() == OrderStatus.ENTREGUE
+                        && saved.getPaymentOrderId() == null
+        ));
+        verify(paymentOrderRepository).delete(unpaidPo);
+        verify(reportRepository).delete(clientUnpaidReport);
+
+        // 4. Paid CLIENTE report -> blocked with BusinessRuleException
+        StepVerifier.create(reportService.deleteReport("rep-cli-paid"))
                 .expectError(com.hyperplane.rodo.exception.BusinessRuleException.class)
                 .verify();
     }
