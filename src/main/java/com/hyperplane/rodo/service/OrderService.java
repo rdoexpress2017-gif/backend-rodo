@@ -352,6 +352,46 @@ public class OrderService {
                     .build());
         }
 
+        if ((existing.getStatus() == OrderStatus.COLETADO || existing.getStatus() == OrderStatus.CANCELADO)
+                && targetStatus == OrderStatus.PENDENTE) {
+            return Mono.just(existing.toBuilder()
+                    .status(OrderStatus.PENDENTE)
+                    .collectedAt(null)
+                    .deliveredAt(null)
+                    .paidAt(null)
+                    .updatedAt(Instant.now())
+                    .build());
+        }
+
+        if (existing.getStatus() == OrderStatus.ENTREGUE && targetStatus == OrderStatus.COLETADO) {
+            return Mono.just(existing.toBuilder()
+                    .status(OrderStatus.COLETADO)
+                    .deliveredAt(null)
+                    .paidAt(null)
+                    .updatedAt(Instant.now())
+                    .build());
+        }
+
+        if ((existing.getStatus() == OrderStatus.AGUARDANDO_PAGAMENTO
+                || (existing.getStatus() == OrderStatus.PAGO && existing.getPaymentOrderId() == null))
+                && targetStatus == OrderStatus.ENTREGUE) {
+            return Mono.just(existing.toBuilder()
+                    .status(OrderStatus.ENTREGUE)
+                    .paidAt(null)
+                    .updatedAt(Instant.now())
+                    .build());
+        }
+
+        if (existing.getStatus() == OrderStatus.PAGO
+                && existing.getPaymentOrderId() != null
+                && targetStatus == OrderStatus.AGUARDANDO_PAGAMENTO) {
+            return Mono.just(existing.toBuilder()
+                    .status(OrderStatus.AGUARDANDO_PAGAMENTO)
+                    .paidAt(null)
+                    .updatedAt(Instant.now())
+                    .build());
+        }
+
         if (targetStatus == OrderStatus.PAGO) {
             return Mono.error(new BusinessRuleException("O pedido só pode ser marcado como PAGO após estar marcado como ENTREGUE."));
         }

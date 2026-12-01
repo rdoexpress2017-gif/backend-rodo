@@ -424,4 +424,118 @@ class OrderServiceTest {
                 .expectNextMatches(dto -> fiveDaysAgo.equals(dto.createdAt()))
                 .verifyComplete();
     }
+
+    @Test
+    @DisplayName("Should allow reverting an order by 1 previous status step across all statuses and clear corresponding timestamps")
+    void shouldAllowRevertingOrderToPreviousStatus() {
+        final Instant now = Instant.now();
+
+        final Order coletado = Order.builder()
+                .id("ord-col")
+                .orderNumber(2001L)
+                .clientId("c-1")
+                .motoboyId("m-1")
+                .createdByUserId("u-1")
+                .status(OrderStatus.COLETADO)
+                .collectedAt(now)
+                .build();
+        final Order entregue = Order.builder()
+                .id("ord-ent")
+                .orderNumber(2002L)
+                .clientId("c-1")
+                .motoboyId("m-1")
+                .createdByUserId("u-1")
+                .status(OrderStatus.ENTREGUE)
+                .collectedAt(now)
+                .deliveredAt(now)
+                .build();
+        final Order aguardando = Order.builder()
+                .id("ord-aguard")
+                .orderNumber(2003L)
+                .clientId("c-1")
+                .motoboyId("m-1")
+                .createdByUserId("u-1")
+                .status(OrderStatus.AGUARDANDO_PAGAMENTO)
+                .paymentOrderId("po-1")
+                .collectedAt(now)
+                .deliveredAt(now)
+                .build();
+        final Order pagoDireto = Order.builder()
+                .id("ord-pago-1")
+                .orderNumber(2004L)
+                .clientId("c-1")
+                .motoboyId("m-1")
+                .createdByUserId("u-1")
+                .status(OrderStatus.PAGO)
+                .collectedAt(now)
+                .deliveredAt(now)
+                .paidAt(now)
+                .build();
+        final Order pagoComOp = Order.builder()
+                .id("ord-pago-2")
+                .orderNumber(2005L)
+                .clientId("c-1")
+                .motoboyId("m-1")
+                .createdByUserId("u-1")
+                .status(OrderStatus.PAGO)
+                .paymentOrderId("po-1")
+                .collectedAt(now)
+                .deliveredAt(now)
+                .paidAt(now)
+                .build();
+        final Order cancelado = Order.builder()
+                .id("ord-canc")
+                .orderNumber(2006L)
+                .clientId("c-1")
+                .motoboyId("m-1")
+                .createdByUserId("u-1")
+                .status(OrderStatus.CANCELADO)
+                .build();
+
+        when(orderRepository.findById("ord-col")).thenReturn(Mono.just(coletado));
+        when(orderRepository.findById("ord-ent")).thenReturn(Mono.just(entregue));
+        when(orderRepository.findById("ord-aguard")).thenReturn(Mono.just(aguardando));
+        when(orderRepository.findById("ord-pago-1")).thenReturn(Mono.just(pagoDireto));
+        when(orderRepository.findById("ord-pago-2")).thenReturn(Mono.just(pagoComOp));
+        when(orderRepository.findById("ord-canc")).thenReturn(Mono.just(cancelado));
+        when(orderRepository.save(any(Order.class))).thenAnswer(inv -> Mono.just(inv.getArgument(0)));
+        when(clientRepository.findById("c-1")).thenReturn(Mono.empty());
+        when(motoboyRepository.findById("m-1")).thenReturn(Mono.empty());
+        when(userRepository.findById("u-1")).thenReturn(Mono.empty());
+
+        // COLETADO -> PENDENTE
+        StepVerifier.create(orderService.updateStatus("ord-col", new OrderStatusUpdateDTO(OrderStatus.PENDENTE)))
+                .expectNextMatches(dto -> dto.status() == OrderStatus.PENDENTE && dto.collectedAt() == null)
+                .verifyComplete();
+
+        // ENTREGUE -> COLETADO
+        StepVerifier.create(orderService.updateStatus("ord-ent", new OrderStatusUpdateDTO(OrderStatus.COLETADO)))
+                .expectNextMatches(dto -> dto.status() == OrderStatus.COLETADO && dto.deliveredAt() == null)
+                .verifyComplete();
+
+        // AGUARDANDO_PAGAMENTO -> ENTREGUE
+        StepVerifier.create(orderService.updateStatus("ord-aguard", new OrderStatusUpdateDTO(OrderStatus.ENTREGUE)))
+                .expectNextMatches(dto -> dto.status() == OrderStatus.ENTREGUE && dto.paidAt() == null)
+                .verifyComplete();
+
+        // PAGO (sem OP) -> ENTREGUE
+        StepVerifier.create(orderService.updateStatus("ord-pago-1", new OrderStatusUpdateDTO(OrderStatus.ENTREGUE)))
+                .expectNextMatches(dto -> dto.status() == OrderStatus.ENTREGUE && dto.paidAt() == null)
+                .verifyComplete();
+
+        // PAGO (com OP) -> AGUARDANDO_PAGAMENTO
+        StepVerifier.create(orderService.updateStatus("ord-pago-2", new OrderStatusUpdateDTO(OrderStatus.AGUARDANDO_PAGAMENTO)))
+                .expectNextMatches(dto -> dto.status() == OrderStatus.AGUARDANDO_PAGAMENTO && dto.paidAt() == null)
+                .verifyComplete();
+
+        // CANCELADO -> PENDENTE
+        StepVerifier.create(orderService.updateStatus("ord-canc", new OrderStatusUpdateDTO(OrderStatus.PENDENTE)))
+                .expectNextMatches(dto -> dto.status() == OrderStatus.PENDENTE)
+                .verifyComplete();
+
+        // Skipping 2 steps backward (e.g. ENTREGUE -> PENDENTE) must still be rejected
+        StepVerifier.create(orderService.updateStatus("ord-ent", new OrderStatusUpdateDTO(OrderStatus.PENDENTE)))
+                .expectError(BusinessRuleException.class)
+                .verify();
+    }
 }
